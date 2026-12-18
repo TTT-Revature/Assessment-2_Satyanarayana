@@ -67,9 +67,440 @@ db.players.find(
 //Output:
 [ { _id: 'P8', name: 'Zaid', points: [] } ]
 
+
+//2.	Validation aggregation: for every fantasy team, report the rules it breaks: duplicate players 
+// ($setUnion and $size), unknown players ($lookup and compare counts), total credits above 45, more than 
+// 2 players from one real team, captain not in the team.
+db.fantasy_teams.aggregate([
+    {
+        $lookup: {
+            from: "players",
+            localField: "players",
+            foreignField: "_id",
+            as: "playerDetails"
+        }
+    },
+    {
+        $set: {
+            uniqueIDs: {
+                $setUnion: ["$players", []]
+            },
+            selectionCount: {
+                $size: "$players"
+            },
+            matchedCount: {
+                $size: "$playerDetails"
+            },
+            selectedPlayers: {
+                $reduce: {
+                    input: "$players",
+                    initialValue: [],
+                    in: {
+                        $concatArrays: [
+                            "$$value",
+                            {
+                                $filter: {
+                                    input: "$playerDetails",
+                                    as: "p",
+                                    cond: {
+                                        $eq: ["$$p._id", "$$this"]
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+    },
+    {
+        $set: {
+            uniqueCount: {
+                $size: "$uniqueIDs"
+            },
+            unknownIDs: {
+                $setDifference: [
+                    "$uniqueIDs",
+                    "$playerDetails._id"
+                ]
+            },
+            totalCredits: {
+                $sum: "$selectedPlayers.credits"
+            },
+            realTeams: {
+                $setUnion: ["$selectedPlayers.team", []]
+            }
+        }
+    },
+    {
+        $set: {
+            overTeamLimit: {
+                $filter: {
+                    input: "$realTeams",
+                    as: "realTeam",
+                    cond: {
+                        $gt: [
+                            {
+                                $size: {
+                                    $filter: {
+                                        input: "$selectedPlayers",
+                                        as: "p",
+                                        cond: {
+                                            $eq: [
+                                                "$$p.team",
+                                                "$$realTeam"
+                                            ]
+                                        }
+                                    }
+                                }
+                            },
+                            2
+                        ]
+                    }
+                }
+            }
+        }
+    },
+    {
+        $set: {
+            violations: {
+                $concatArrays: [
+                    {
+                        $cond: [
+                            {$ne: ["$selectionCount", 5]},
+                            ["Must select exactly 5 player slots"],
+                            []
+                        ]
+                    },
+                    {
+                        $cond: [
+                            {$ne: ["$selectionCount", "$uniqueCount"]},
+                            ["Duplicate players"],
+                            []
+                        ]
+                    },
+                    {
+                        $cond: [
+                            {$ne: ["$uniqueCount", "$matchedCount"]},
+                            ["Unknown players"],
+                            []
+                        ]
+                    },
+                    {
+                        $cond: [
+                            {$gt: ["$totalCredits", 45]},
+                            ["Total credits above 45"],
+                            []
+                        ]
+                    },
+                    {
+                        $cond: [
+                            {$gt: [{$size: "$overTeamLimit"}, 0]},
+                            ["More than 2 players from one real team"],
+                            []
+                        ]
+                    },
+                    {
+                        $cond: [
+                            {$in: ["$captain", "$players"]},
+                            [],
+                            ["Captain not in team"]
+                        ]
+                    }
+                ]
+            }
+        }
+    },
+    {
+        $set: {
+            valid: {
+                $eq: [{$size: "$violations"}, 0]
+            }
+        }
+    },
+    {
+        $project: {
+            _id: 1,
+            owner: 1,
+            selectionCount: 1,
+            uniqueCount: 1,
+            matchedCount: 1,
+            unknownIDs: 1,
+            totalCredits: 1,
+            overTeamLimit: 1,
+            violations: 1,
+            valid: 1
+        }
+    },
+    {
+        $sort: {
+            _id: 1
+        }
+    }
+]).toArray()
+
+//Output:
+[
+  {
+    _id: 'F1',
+    owner: 'kavya',
+    selectionCount: 5,
+    matchedCount: 5,
+    uniqueCount: 5,
+    unknownIDs: [],
+    totalCredits: 46,
+    overTeamLimit: [],
+    violations: [ 'Total credits above 45' ],
+    valid: false
+  },
+  {
+    _id: 'F2',
+    owner: 'manoj',
+    selectionCount: 5,
+    matchedCount: 5,
+    uniqueCount: 5,
+    unknownIDs: [],
+    totalCredits: 45,
+    overTeamLimit: [],
+    violations: [],
+    valid: true
+  },
+  {
+    _id: 'F3',
+    owner: 'nila',
+    selectionCount: 5,
+    matchedCount: 4,
+    uniqueCount: 5,
+    unknownIDs: [ 'P9' ],
+    totalCredits: 38,
+    overTeamLimit: [],
+    violations: [ 'Unknown players' ],
+    valid: false
+  },
+  {
+    _id: 'F4',
+    owner: 'omar',
+    selectionCount: 5,
+    matchedCount: 4,
+    uniqueCount: 4,
+    unknownIDs: [],
+    totalCredits: 44,
+    overTeamLimit: [ 'CSK' ],
+    violations: [ 'Duplicate players', 'More than 2 players from one real team' ],
+    valid: false
+  }
+]
+
+//3.	For valid teams, compute the fantasy score as the sum of each player's total points with the 
+// captain's doubled, and show a leaderboard sorted by score.
+db.fantasy_teams.aggregate([
+    {
+        $lookup: {
+            from: "players",
+            localField: "players",
+            foreignField: "_id",
+            as: "playerDetails"
+        }
+    },
+    {
+        $set: {
+            uniqueIDs: {
+                $setUnion: ["$players", []]
+            },
+            selectionCount: {
+                $size: "$players"
+            },
+            matchedCount: {
+                $size: "$playerDetails"
+            },
+            selectedPlayers: {
+                $reduce: {
+                    input: "$players",
+                    initialValue: [],
+                    in: {
+                        $concatArrays: [
+                            "$$value",
+                            {
+                                $filter: {
+                                    input: "$playerDetails",
+                                    as: "p",
+                                    cond: {
+                                        $eq: ["$$p._id", "$$this"]
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+    },
+    {
+        $set: {
+            uniqueCount: {
+                $size: "$uniqueIDs"
+            },
+            unknownIDs: {
+                $setDifference: [
+                    "$uniqueIDs",
+                    "$playerDetails._id"
+                ]
+            },
+            totalCredits: {
+                $sum: "$selectedPlayers.credits"
+            },
+            realTeams: {
+                $setUnion: ["$selectedPlayers.team", []]
+            }
+        }
+    },
+    {
+        $set: {
+            overTeamLimit: {
+                $filter: {
+                    input: "$realTeams",
+                    as: "realTeam",
+                    cond: {
+                        $gt: [
+                            {
+                                $size: {
+                                    $filter: {
+                                        input: "$selectedPlayers",
+                                        as: "p",
+                                        cond: {
+                                            $eq: [
+                                                "$$p.team",
+                                                "$$realTeam"
+                                            ]
+                                        }
+                                    }
+                                }
+                            },
+                            2
+                        ]
+                    }
+                }
+            }
+        }
+    },
+    {
+        $set: {
+            violations: {
+                $concatArrays: [
+                    {
+                        $cond: [
+                            {$ne: ["$selectionCount", 5]},
+                            ["Must select exactly 5 player slots"],
+                            []
+                        ]
+                    },
+                    {
+                        $cond: [
+                            {$ne: ["$selectionCount", "$uniqueCount"]},
+                            ["Duplicate players"],
+                            []
+                        ]
+                    },
+                    {
+                        $cond: [
+                            {$ne: ["$uniqueCount", "$matchedCount"]},
+                            ["Unknown players"],
+                            []
+                        ]
+                    },
+                    {
+                        $cond: [
+                            {$gt: ["$totalCredits", 45]},
+                            ["Total credits above 45"],
+                            []
+                        ]
+                    },
+                    {
+                        $cond: [
+                            {$gt: [{$size: "$overTeamLimit"}, 0]},
+                            ["More than 2 players from one real team"],
+                            []
+                        ]
+                    },
+                    {
+                        $cond: [
+                            {$in: ["$captain", "$players"]},
+                            [],
+                            ["Captain not in team"]
+                        ]
+                    }
+                ]
+            }
+        }
+    },
+    {
+        $set: {
+            valid: {
+                $eq: [{$size: "$violations"}, 0]
+            }
+        }
+    },
+    {
+        $match: {
+            valid: true
+        }
+    },
+    {
+        $set: {
+            score: {
+                $sum: {
+                    $map: {
+                        input: "$selectedPlayers",
+                        as: "p",
+                        in: {
+                            $multiply: [
+                                {
+                                    $sum: "$$p.points"
+                                },
+                                {
+                                    $cond: [
+                                        {$eq: ["$$p._id", "$captain"]},
+                                        2,
+                                        1
+                                    ]
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        }
+    },
+    {
+        $project: {
+            _id: 1,
+            owner: 1,
+            captain: 1,
+            totalCredits: 1,
+            score: 1
+        }
+    },
+    {
+        $sort: {
+            score: -1,
+            _id: 1
+        }
+    }
+]).toArray()
+
+//Output:
+[
+  {
+    _id: 'F2',
+    owner: 'manoj',
+    captain: 'P5',
+    totalCredits: 45,
+    score: 899
+  }
+]
+
 //4. Show the most picked players across all teams and how many teams chose each player as captain 
 // ($unwind, $sortByCount).
-
 db.fantasy_teams.aggregate([
     {$unwind: "$players"},
     {$sortByCount: "$players"},
